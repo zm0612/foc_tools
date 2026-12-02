@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FOC Motor Tools
+Name[zh_CN]=FOC 电机上位机
+GenericName=FOC Motor Host Controller
+Comment=Control and visualize an FOC brushless motor over serial or WiFi
+Comment[zh_CN]=通过串口或 WiFi 控制与可视化 FOC 无刷电机
+Exec=foc-tools
+Icon=foc-tools
+Terminal=false
+Categories=Development;Electronics;Engineering;
+Keywords=FOC;motor;BLDC;PWM;PID;ESP32;STM32;serial;
+StartupNotify=true

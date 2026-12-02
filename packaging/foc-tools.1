@@ -1,0 +1,39 @@
+.TH FOC-TOOLS 1 "2026-11-30" "foc-tools 0.1.0" "User Commands"
+.SH NAME
+foc-tools \- FOC brushless motor host control and visualization tool
+.SH SYNOPSIS
+.B foc-tools
+.RI [ options ]
+.SH DESCRIPTION
+.B foc-tools
+is a Qt6 desktop application for controlling and visualizing an FOC
+brushless motor driven by an ESP32 or STM32 microcontroller, over a serial
+port or WiFi (TCP). It provides a 2D FOC dashboard, real\-time telemetry
+charts, circular gauges and a PID tuner with step\-response analysis, plus a
+built\-in motor simulator for use without hardware.
+.SH OPTIONS
+.TP
+.B \-\-simulate
+Start the GUI and auto\-connect the built\-in motor simulator (no hardware).
+.TP
+.BI \-\-connect " SPEC"
+Auto\-connect the GUI to a transport. \fISPEC\fR is \fBtcp:HOST:PORT\fR or
+\fBserial:DEV[:BAUD]\fR.
+.TP
+.BI \-\-sim\-server " SPEC"
+Run a headless motor simulator server. \fISPEC\fR is \fBtcp:PORT\fR or
+\fBserial:DEV[:BAUD]\fR.
+.TP
+.B \-h ", " \-\-help
+Print usage and exit.
+.SH NOTES
+Accessing serial devices (\fI/dev/ttyUSB*\fR, \fI/dev/ttyACM*\fR) requires
+membership in the \fBdialout\fR group:
+.IP
+sudo usermod \-aG dialout $USER
+.SH FILES
+.TP
+.I /usr/share/doc/foc-tools/protocol.md
+Wire protocol specification shared with the microcontroller firmware.
+.SH SEE ALSO
+Project documentation in \fI/usr/share/doc/foc-tools/\fR.

@@ -1,0 +1,9 @@
+foc-tools (0.1.0) unstable; urgency=medium
+
+  * Initial release.
+  * Serial + WiFi(TCP) transport to ESP32/STM32 FOC firmware.
+  * 2D FOC dashboard, real-time charts, circular gauges.
+  * PID tuner with step-response analysis; forward/reverse/stop/goto-angle/
+    spin-at-speed control; built-in motor simulator.
+
+ -- foc-tools maintainer <maintainer@example.com>  Mon, 30 Nov 2026 12:00:00 +0000

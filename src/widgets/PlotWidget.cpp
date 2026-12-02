@@ -1,0 +1,348 @@
+// PlotWidget.cpp
+#include "widgets/PlotWidget.h"
+#include "app/Theme.h"
+
+#include <QChart>
+#include <QChartView>
+#include <QLineSeries>
+#include <QValueAxis>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QTimer>
+#include <QFileDialog>
+#include <QTextStream>
+#include <QFile>
+#include <QWheelEvent>
+#include <QMouseEvent>
+#include <limits>
+
+// ===================== ZoomableChartView =====================
+
+ZoomableChartView::ZoomableChartView(QChart *chart, std::function<void()> onUserChanged,
+                                     std::function<void()> onReset, QWidget *parent)
+    : QChartView(chart, parent),
+      m_onUserChanged(std::move(onUserChanged)),
+      m_onReset(std::move(onReset))
+{
+    setRubberBand(QChartView::NoRubberBand);
+    setRenderHint(QPainter::Antialiasing, true);
+    setMouseTracking(true);
+}
+
+static QValueAxis *axisOf(QChart *chart, Qt::Orientation o)
+{
+    const auto axes = chart->axes(o);
+    for (QAbstractAxis *a : axes)
+        if (auto *v = qobject_cast<QValueAxis *>(a)) return v;
+    return nullptr;
+}
+
+// 以光标位置为中心缩放两个坐标轴
+void ZoomableChartView::zoomAt(QPointF pos, qreal factor)
+{
+    QValueAxis *axX = axisOf(chart(), Qt::Horizontal);
+    QValueAxis *axY = axisOf(chart(), Qt::Vertical);
+    if (!axX || !axY) return;
+
+    const QRectF plot = chart()->plotArea();
+    if (plot.width() < 1 || plot.height() < 1 || !plot.contains(pos)) return;
+
+    factor = qBound(0.2, factor, 5.0);
+    const QPointF scene = mapToScene(pos.toPoint());
+
+    // 光标处的数据值 (线性轴: 按占位比例插值)
+    const double xc = axX->min() + (scene.x() - plot.left()) / plot.width() * (axX->max() - axX->min());
+    const double yc = axY->min() + (plot.bottom() - scene.y()) / plot.height() * (axY->max() - axY->min());
+
+    const double newXSpan = (axX->max() - axX->min()) * factor;
+    const double newYSpan = (axY->max() - axY->min()) * factor;
+
+    const double fx = (axX->max() - axX->min()) < 1e-12 ? 0.5
+                       : (xc - axX->min()) / (axX->max() - axX->min());
+    const double fy = (axY->max() - axY->min()) < 1e-12 ? 0.5
+                       : (yc - axY->min()) / (axY->max() - axY->min());
+
+    axX->setRange(xc - fx * newXSpan, xc + (1 - fx) * newXSpan);
+    axY->setRange(yc - fy * newYSpan, yc + (1 - fy) * newYSpan);
+
+    if (m_onUserChanged) m_onUserChanged();
+}
+
+void ZoomableChartView::wheelEvent(QWheelEvent *e)
+{
+    // 向上 = 放大 (缩小量程)
+    const qreal factor = e->angleDelta().y() > 0 ? 0.8 : 1.25;
+    zoomAt(e->position(), factor);
+    e->accept();
+}
+
+void ZoomableChartView::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton && chart()->plotArea().contains(e->position())) {
+        m_panning = true;
+        m_lastPos = e->position();
+        setCursor(Qt::ClosedHandCursor);
+        e->accept();
+        return;
+    }
+    QChartView::mousePressEvent(e);
+}
+
+void ZoomableChartView::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_panning) {
+        QValueAxis *axX = axisOf(chart(), Qt::Horizontal);
+        QValueAxis *axY = axisOf(chart(), Qt::Vertical);
+        const QRectF plot = chart()->plotArea();
+        const QPointF d = e->position() - m_lastPos;
+        if (axX && axY && plot.width() > 1 && plot.height() > 1) {
+            const double dxVal = -d.x() / plot.width() * (axX->max() - axX->min());
+            const double dyVal =  d.y() / plot.height() * (axY->max() - axY->min());
+            axX->setRange(axX->min() + dxVal, axX->max() + dxVal);
+            axY->setRange(axY->min() + dyVal, axY->max() + dyVal);
+            if (m_onUserChanged) m_onUserChanged();
+        }
+        m_lastPos = e->position();
+        e->accept();
+        return;
+    }
+    QChartView::mouseMoveEvent(e);
+}
+
+void ZoomableChartView::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton && m_panning) {
+        m_panning = false;
+        unsetCursor();
+        e->accept();
+        return;
+    }
+    QChartView::mouseReleaseEvent(e);
+}
+
+void ZoomableChartView::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    if (m_onReset) m_onReset();
+    e->accept();
+}
+
+// ===================== PlotWidget =====================
+
+PlotWidget::PlotWidget(QWidget *parent) : QWidget(parent)
+{
+    m_chart = new QChart;
+    m_chart->legend()->hide();
+    m_chart->setBackgroundBrush(QBrush(theme::bg1));
+    m_chart->setPlotAreaBackgroundBrush(QBrush(theme::bg0));
+    m_chart->setPlotAreaBackgroundVisible(true);
+    m_chart->setMargins(QMargins(4, 4, 4, 4));
+
+    m_axX = new QValueAxis;
+    m_axY = new QValueAxis;
+    for (QValueAxis *ax : {m_axX, m_axY}) {
+        ax->setLabelsColor(theme::muted);
+        ax->setGridLineColor(theme::grid);
+        ax->setLinePenColor(theme::grid);
+        QFont f = ax->labelsFont(); f.setPointSizeF(8.5); ax->setLabelsFont(f);
+    }
+    m_axX->setTitleText(QStringLiteral("时间 (s)"));
+    m_axX->setTitleBrush(QBrush(theme::muted));
+    m_axX->setRange(0, m_window);
+    m_axY->setRange(-1, 1);
+    m_chart->addAxis(m_axX, Qt::AlignBottom);
+    m_chart->addAxis(m_axY, Qt::AlignLeft);
+
+    m_view = new ZoomableChartView(m_chart,
+        [this]() { m_manualView = true; },                 // 用户缩放/平移
+        [this]() { resetView(); });                        // 双击复位
+
+    // 控制条
+    auto *ctrl = new QHBoxLayout;
+    auto *pauseBtn = new QPushButton(tr("暂停"));
+    pauseBtn->setCheckable(true);
+    auto *clearBtn = new QPushButton(tr("清空"));
+    auto *csvBtn = new QPushButton(tr("导出CSV"));
+    auto *resetBtn = new QPushButton(tr("复位视图"));
+    resetBtn->setToolTip(tr("恢复滚动时间窗 (也可双击图表复位)"));
+    auto *winCombo = new QComboBox;
+    for (int s : {5, 10, 20, 30, 60}) winCombo->addItem(tr("%1 s").arg(s), s);
+    winCombo->setCurrentText(QStringLiteral("10 s"));
+
+    ctrl->addWidget(new QLabel(tr("时间窗:")));
+    ctrl->addWidget(winCombo);
+    ctrl->addWidget(pauseBtn);
+    ctrl->addWidget(clearBtn);
+    ctrl->addWidget(resetBtn);
+    ctrl->addWidget(csvBtn);
+    ctrl->addSpacing(12);
+    m_legendRow = new QHBoxLayout;
+    ctrl->addLayout(m_legendRow);
+    ctrl->addStretch();
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(4, 4, 4, 4);
+    root->addLayout(ctrl);
+    root->addWidget(m_view, 1);
+
+    connect(pauseBtn, &QPushButton::toggled, this, &PlotWidget::setPaused);
+    connect(clearBtn, &QPushButton::clicked, this, &PlotWidget::clearData);
+    connect(resetBtn, &QPushButton::clicked, this, &PlotWidget::resetView);
+    connect(csvBtn, &QPushButton::clicked, this, &PlotWidget::exportCsv);
+    connect(winCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, winCombo](int) {
+                m_window = winCombo->currentData().toDouble();
+                resetView();
+            });
+
+    m_clock.start();
+    auto *flushTimer = new QTimer(this);
+    flushTimer->setInterval(33);   // ~30 FPS 刷新
+    connect(flushTimer, &QTimer::timeout, this, &PlotWidget::flush);
+    flushTimer->start();
+}
+
+void PlotWidget::addSeries(const QString &key, const QString &label,
+                           const QColor &color, bool visibleByDefault)
+{
+    Series s;
+    s.line = new QLineSeries;
+    s.line->setName(label);
+    s.line->setPen(QPen(color, 2));
+    s.label = label;
+    s.visible = visibleByDefault;
+    m_chart->addSeries(s.line);
+    s.line->attachAxis(m_axX);
+    s.line->attachAxis(m_axY);
+    s.line->setVisible(visibleByDefault);
+
+    // 图例复选框
+    auto *cb = new QCheckBox(label);
+    cb->setChecked(visibleByDefault);
+    QString style = QStringLiteral("QCheckBox{color:%1;} QCheckBox::indicator:checked{background:%1;border-color:%1;}")
+                        .arg(color.name());
+    cb->setStyleSheet(style);
+    s.toggle = cb;
+    QLineSeries *lineptr = s.line;
+    connect(cb, &QCheckBox::toggled, this, [this, key, lineptr](bool on) {
+        lineptr->setVisible(on);
+        if (m_series.contains(key)) m_series[key].visible = on;
+    });
+    m_legendRow->addWidget(cb);
+
+    m_series.insert(key, s);
+    m_order.append(key);
+}
+
+void PlotWidget::addSample(const QString &key, double value)
+{
+    if (m_paused) return;
+    auto it = m_series.find(key);
+    if (it == m_series.end()) return;
+    double t = m_clock.elapsed() / 1000.0;
+    it->buffer.append(QPointF(t, value));
+}
+
+void PlotWidget::flush()
+{
+    if (m_paused) return;
+    const double now = m_clock.elapsed() / 1000.0;
+    const double tmin = now - m_window;
+    const double histMin = now - m_history;
+
+    for (const QString &key : m_order) {
+        Series &s = m_series[key];
+        if (!s.buffer.isEmpty()) {
+            s.line->append(s.buffer);
+            s.buffer.clear();
+        }
+        // 移除历史保留窗之外的旧点 (手动模式下仍保留 history 时长可回看)
+        const auto &pts = s.line->points();
+        int remove = 0;
+        while (remove < pts.size() && pts[remove].x() < histMin) ++remove;
+        if (remove > 0) s.line->removePoints(0, remove);
+    }
+
+    if (m_manualView) return;   // 用户正在缩放/平移, 不自动调整坐标轴
+
+    m_axX->setRange(qMax(0.0, tmin), qMax(m_window, now));
+
+    double ymin = std::numeric_limits<double>::max();
+    double ymax = std::numeric_limits<double>::lowest();
+    bool any = false;
+    for (const QString &key : m_order) {
+        const Series &s = m_series[key];
+        if (!s.visible) continue;
+        for (const QPointF &p : s.line->points()) {
+            if (p.x() < tmin) continue;
+            ymin = qMin(ymin, p.y());
+            ymax = qMax(ymax, p.y());
+            any = true;
+        }
+    }
+
+    if (any) {
+        if (ymax - ymin < 1e-6) { ymin -= 1; ymax += 1; }
+        double pad = (ymax - ymin) * 0.12;
+        m_axY->setRange(ymin - pad, ymax + pad);
+    }
+}
+
+void PlotWidget::resetView()
+{
+    m_manualView = false;
+    const double now = m_clock.elapsed() / 1000.0;
+    m_axX->setRange(qMax(0.0, now - m_window), qMax(m_window, now));
+    // Y 轴将在下一次 flush 时自适应
+}
+
+void PlotWidget::clearData()
+{
+    for (const QString &key : m_order) {
+        m_series[key].line->clear();
+        m_series[key].buffer.clear();
+    }
+    m_clock.restart();
+    m_manualView = false;
+    m_axX->setRange(0, m_window);
+}
+
+void PlotWidget::exportCsv()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出曲线数据"), QStringLiteral("foc_plot.csv"),
+        tr("CSV 文件 (*.csv)"));
+    if (path.isEmpty()) return;
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+    QTextStream ts(&f);
+
+    // 表头
+    ts << "t";
+    for (const QString &key : m_order) ts << "," << m_series[key].label;
+    ts << "\n";
+
+    // 各序列采样同步, 按索引对齐导出
+    int n = 0;
+    for (const QString &key : m_order)
+        n = qMax(n, m_series[key].line->count());
+    for (int i = 0; i < n; ++i) {
+        double t = 0;
+        for (const QString &key : m_order) {
+            const auto &pts = m_series[key].line->points();
+            if (i < pts.size()) { t = pts[i].x(); break; }
+        }
+        ts << QString::number(t, 'f', 4);
+        for (const QString &key : m_order) {
+            const auto &pts = m_series[key].line->points();
+            ts << ",";
+            if (i < pts.size()) ts << QString::number(pts[i].y(), 'f', 6);
+        }
+        ts << "\n";
+    }
+    f.close();
+}
