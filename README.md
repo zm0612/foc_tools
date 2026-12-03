@@ -121,7 +121,3 @@ tests/               协议/链路/阶跃 单元与集成测试
 docker/ scripts/     Docker 构建环境与封装脚本
 packaging/           .desktop + 图标
 ```
-
-## 许可
-
-你自己的代码默认 MIT（见 `LICENSE`）。运行时动态链接 Qt6（LGPLv3）。
