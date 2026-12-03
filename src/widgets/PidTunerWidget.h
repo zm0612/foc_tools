@@ -17,11 +17,13 @@ public:
     void setParams(const fl_params_t &p);         // 用回传参数回填
     void setStepMetrics(const StepMetrics &m);    // 显示阶跃测试结果
     void setStepRunning(bool running);
+    void setStepStopped();                        // 阶跃测试被"停止"按钮中止
 
 signals:
     void pidChanged(quint8 loop, const fl_pid_t &pid);
     void requestParamsRequested();
     void stepTestRequested(float velocityRpm);
+    void stepStopRequested();                     // 阶跃测试区"停止": 停机(等同急停)
 
 private:
     fl_pid_t gather(int loop) const;

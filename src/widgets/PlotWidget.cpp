@@ -19,6 +19,7 @@
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <limits>
+#include <algorithm>
 
 // ===================== ZoomableChartView =====================
 
@@ -253,17 +254,24 @@ void PlotWidget::flush()
     const double tmin = now - m_window;
     const double histMin = now - m_history;
 
+    // 数据量变大后, 每帧全量拷贝 points()/从头扫描会让事件循环卡顿数百毫秒。
+    // 这里: 自有 data 存储 + 二分定位 + 攒够一批再裁剪, 每帧只扫可见窗口内的点。
+    constexpr int kTrimBatch = 2048;   // 攒够这么多过期点才动一次 QLineSeries
     for (const QString &key : m_order) {
         Series &s = m_series[key];
         if (!s.buffer.isEmpty()) {
             s.line->append(s.buffer);
+            s.data.append(s.buffer);
             s.buffer.clear();
         }
         // 移除历史保留窗之外的旧点 (手动模式下仍保留 history 时长可回看)
-        const auto &pts = s.line->points();
-        int remove = 0;
-        while (remove < pts.size() && pts[remove].x() < histMin) ++remove;
-        if (remove > 0) s.line->removePoints(0, remove);
+        auto cut = std::lower_bound(s.data.cbegin(), s.data.cend(), histMin,
+                                    [](const QPointF &p, double x) { return p.x() < x; });
+        const int stale = int(cut - s.data.cbegin());
+        if (stale >= kTrimBatch) {
+            s.data.remove(0, stale);
+            s.line->removePoints(0, stale);
+        }
     }
 
     if (m_manualView) return;   // 用户正在缩放/平移, 不自动调整坐标轴
@@ -275,11 +283,12 @@ void PlotWidget::flush()
     bool any = false;
     for (const QString &key : m_order) {
         const Series &s = m_series[key];
-        if (!s.visible) continue;
-        for (const QPointF &p : s.line->points()) {
-            if (p.x() < tmin) continue;
-            ymin = qMin(ymin, p.y());
-            ymax = qMax(ymax, p.y());
+        if (!s.visible || s.data.isEmpty()) continue;
+        auto it = std::lower_bound(s.data.cbegin(), s.data.cend(), tmin,
+                                   [](const QPointF &p, double x) { return p.x() < x; });
+        for (; it != s.data.cend(); ++it) {
+            ymin = qMin(ymin, it->y());
+            ymax = qMax(ymax, it->y());
             any = true;
         }
     }
@@ -304,6 +313,7 @@ void PlotWidget::clearData()
     for (const QString &key : m_order) {
         m_series[key].line->clear();
         m_series[key].buffer.clear();
+        m_series[key].data.clear();
     }
     m_clock.restart();
     m_manualView = false;
@@ -329,16 +339,16 @@ void PlotWidget::exportCsv()
     // 各序列采样同步, 按索引对齐导出
     int n = 0;
     for (const QString &key : m_order)
-        n = qMax(n, m_series[key].line->count());
+        n = qMax(n, m_series[key].data.size());
     for (int i = 0; i < n; ++i) {
         double t = 0;
         for (const QString &key : m_order) {
-            const auto &pts = m_series[key].line->points();
+            const QVector<QPointF> &pts = m_series[key].data;
             if (i < pts.size()) { t = pts[i].x(); break; }
         }
         ts << QString::number(t, 'f', 4);
         for (const QString &key : m_order) {
-            const auto &pts = m_series[key].line->points();
+            const QVector<QPointF> &pts = m_series[key].data;
             ts << ",";
             if (i < pts.size()) ts << QString::number(pts[i].y(), 'f', 6);
         }

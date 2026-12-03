@@ -78,9 +78,13 @@ PidTunerWidget::PidTunerWidget(QWidget *parent) : QWidget(parent)
     m_stepRpm->setRange(-100000, 100000);
     m_stepRpm->setValue(500);
     m_stepRpm->setSuffix(QStringLiteral(" rpm"));
+    m_stepRpm->setMaximumWidth(130);   // 数值框收窄, 给按钮留空间
     auto *stepBtn = new QPushButton(tr("阶跃测试"));
-    sr->addWidget(m_stepRpm, 1);
+    auto *stopBtn = new QPushButton(tr("停止"));
+    sr->addWidget(m_stepRpm);
     sr->addWidget(stepBtn);
+    sr->addWidget(stopBtn);
+    sr->addStretch();
     sv->addLayout(sr);
     m_stepResult = new QLabel(tr("上升 — / 超调 — / 调节 — / 稳态 —"));
     m_stepResult->setWordWrap(true);
@@ -92,6 +96,7 @@ PidTunerWidget::PidTunerWidget(QWidget *parent) : QWidget(parent)
     connect(stepBtn, &QPushButton::clicked, this, [this]() {
         emit stepTestRequested((float)m_stepRpm->value());
     });
+    connect(stopBtn, &QPushButton::clicked, this, &PidTunerWidget::stepStopRequested);
 
     // 保存方案
     connect(saveBtn, &QPushButton::clicked, this, [this]() {
@@ -166,6 +171,11 @@ void PidTunerWidget::setStepRunning(bool running)
 {
     if (running)
         m_stepResult->setText(tr("测量中…"));
+}
+
+void PidTunerWidget::setStepStopped()
+{
+    m_stepResult->setText(tr("已停止"));
 }
 
 void PidTunerWidget::setStepMetrics(const StepMetrics &m)

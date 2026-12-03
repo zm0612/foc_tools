@@ -16,6 +16,7 @@
 #include <QTabWidget>
 #include <QScrollArea>
 #include <QFrame>
+#include <QSplitter>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QGroupBox>
@@ -53,19 +54,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     tb->addWidget(m_conn);
     addToolBar(Qt::TopToolBarArea, tb);
 
-    // 右侧列占满高度 (FOC示意图+仪表), 底部报文台只在中央下方
-    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
-
     buildDocks();
     buildMenu();
     wireLink();
 
     statusBar()->showMessage(tr("就绪 — 选择传输并连接, 或用 --simulate 启动内置仿真"));
 
-    // 恢复窗口布局 (版本号 2: 布局结构变更后忽略旧存档)
+    // 恢复窗口布局 (版本号 3: 报文台改为中央分隔条后忽略旧存档)
     QSettings s;
     if (s.contains("geometry")) restoreGeometry(s.value("geometry").toByteArray());
-    if (s.contains("windowState")) restoreState(s.value("windowState").toByteArray(), 2);
+    if (s.contains("windowState")) restoreState(s.value("windowState").toByteArray(), 3);
+    // 恢复波形/报文分隔条位置 (用户手动调整的高度)
+    if (s.contains("centerSplitState")) {
+        if (auto *split = findChild<QSplitter *>(QStringLiteral("centerSplit")))
+            split->restoreState(s.value("centerSplitState").toByteArray());
+    }
 }
 
 MainWindow::~MainWindow() { stopRecording(); }
@@ -132,7 +135,21 @@ void MainWindow::buildDocks()
     m_plot->addSeries(QStringLiteral("pos"), tr("角度(°)"), theme::blue, false);
     m_plot->addSeries(QStringLiteral("pos_sp"), tr("角度目标"), theme::magenta, false);
     m_plot->addSeries(QStringLiteral("iq_sp"), tr("Iq目标"), QColor(0x7f, 0xe9, 0xf5), false);
-    setCentralWidget(m_plot);
+    m_plot->addSeries(QStringLiteral("uq"), tr("Uq(V)"), QColor(0xff, 0x8c, 0x5a), true);
+    m_plot->addSeries(QStringLiteral("ud"), tr("Ud(V)"), theme::red, true);
+
+    // 报文 / 日志: 与波形同宽, 放在中央垂直分隔条下方, 可拖动分隔条自由调整两边高度
+    m_console = new StatusConsole;
+    auto *centerSplit = new QSplitter(Qt::Vertical);
+    centerSplit->setObjectName(QStringLiteral("centerSplit"));
+    centerSplit->setChildrenCollapsible(false);
+    centerSplit->addWidget(m_plot);
+    centerSplit->addWidget(m_console);
+    centerSplit->setStretchFactor(0, 3);
+    centerSplit->setStretchFactor(1, 1);
+    m_plot->setMinimumHeight(180);      // 波形再小也要能看到曲线
+    m_console->setMinimumHeight(140);
+    setCentralWidget(centerSplit);
 
     // 左侧: 控制 / PID 调参
     m_control = new ControlPanel;
@@ -152,14 +169,6 @@ void MainWindow::buildDocks()
     rightDock->setWidget(buildMotorColumn());
     rightDock->setMinimumWidth(300);
     addDockWidget(Qt::RightDockWidgetArea, rightDock);
-
-    // 底部: 报文 / 日志
-    m_console = new StatusConsole;
-    auto *bottomDock = new QDockWidget(tr("报文 / 日志"), this);
-    bottomDock->setObjectName(QStringLiteral("bottomDock"));
-    bottomDock->setWidget(m_console);
-    bottomDock->setMinimumHeight(150);
-    addDockWidget(Qt::BottomDockWidgetArea, bottomDock);
 }
 
 void MainWindow::buildMenu()
@@ -237,6 +246,7 @@ void MainWindow::wireLink()
     });
     connect(m_pid, &PidTunerWidget::requestParamsRequested, m_link, &MotorLink::requestParams);
     connect(m_pid, &PidTunerWidget::stepTestRequested, this, &MainWindow::onStepTestRequested);
+    connect(m_pid, &PidTunerWidget::stepStopRequested, this, &MainWindow::onStepStopRequested);
 }
 
 void MainWindow::onConnectRequested(ITransport *t)
@@ -282,6 +292,8 @@ void MainWindow::onTelemetry(const fl_telemetry_t &t)
     m_plot->addSample(QStringLiteral("vel"), foc::radsToRpm(t.velocity));
     m_plot->addSample(QStringLiteral("iq"), t.iq);
     m_plot->addSample(QStringLiteral("id"), t.id);
+    m_plot->addSample(QStringLiteral("uq"), t.uq);
+    m_plot->addSample(QStringLiteral("ud"), t.ud);
     m_plot->addSample(QStringLiteral("pos"), foc::radToDeg(t.angle));
     if (t.mode == FL_MODE_VELOCITY)
         m_plot->addSample(QStringLiteral("vel_sp"), foc::radsToRpm(t.target));
@@ -371,6 +383,20 @@ void MainWindow::finishStepTest()
                                 .arg(m.settlingTime, 0, 'f', 3).arg(m.steadyError, 0, 'f', 2));
 }
 
+void MainWindow::onStepStopRequested()
+{
+    // 阶跃测试区"停止": 与控制页急停一致 —— 发送 STOP 帧停机并同步界面状态
+    if (m_step.active()) {
+        m_step.stop();
+        m_stepTimer->stop();
+        m_pid->setStepStopped();
+    }
+    m_link->stop();
+    m_control->setEnabledState(false);
+    m_control->reflectMode(FL_MODE_IDLE);
+    m_console->logEvent(tr("阶跃测试停止: 已发送 STOP"));
+}
+
 void MainWindow::startRecording()
 {
     const QString path = QFileDialog::getSaveFileName(
@@ -401,7 +427,9 @@ void MainWindow::closeEvent(QCloseEvent *e)
 {
     QSettings s;
     s.setValue("geometry", saveGeometry());
-    s.setValue("windowState", saveState(2));
+    s.setValue("windowState", saveState(3));
+    if (auto *split = findChild<QSplitter *>(QStringLiteral("centerSplit")))
+        s.setValue("centerSplitState", split->saveState());
     stopRecording();
     QMainWindow::closeEvent(e);
 }

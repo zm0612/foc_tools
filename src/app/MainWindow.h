@@ -37,6 +37,7 @@ private slots:
     void onTelemetry(const fl_telemetry_t &t);
     void onParams(const fl_params_t &p);
     void onStepTestRequested(float velocityRpm);
+    void onStepStopRequested();   // 阶跃测试区"停止"按钮 (等同急停)
     void finishStepTest();
 
 private:

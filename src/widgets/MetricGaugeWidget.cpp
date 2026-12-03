@@ -29,6 +29,8 @@ const MetricDef kMetrics[] = {
     {6, "母线电压",   "V",   1},
     {7, "母线电流",   "A",   2},
     {8, "遥测频率",   "Hz",  0},
+    {9, "Uq",        "V",   1},
+    {10, "Ud",       "V",   1},
 };
 
 // 文本居中的下拉框 (Qt 非编辑状态下显示文字固定左对齐, 这里重绘使其居中)
@@ -120,6 +122,7 @@ void MetricGaugeWidget::refresh()
                                 ? foc::radsToRpm(m_params.velocity_limit) : 1900.0;
     const double vbusNom = m_hasParams && m_params.v_bus_nominal > 1
                                ? m_params.v_bus_nominal : 24.0;
+    const double voltLim = qMax(40.0, vbusNom * 1.3);   // Uq/Ud 可正可负, 按母线电压定量程
 
     switch (id) {
     case 0: value = m_telemetry.iq;     lo = -curLimit;  hi = curLimit;  break;
@@ -132,9 +135,11 @@ void MetricGaugeWidget::refresh()
         a = std::fmod(a, 360.0); if (a < 0) a += 360.0;
         value = a; lo = 0.0; hi = 360.0; break;
     }
-    case 6: value = m_telemetry.v_bus; lo = 0.0; hi = qMax(40.0, vbusNom * 1.3); break;
+    case 6: value = m_telemetry.v_bus; lo = 0.0; hi = voltLim; break;
     case 7: value = m_telemetry.i_bus; lo = 0.0; hi = qMax(20.0, curLimit * 2.0); break;
     case 8: value = m_rate;           lo = 0.0; hi = 1000.0; break;
+    case 9:  value = m_telemetry.uq;  lo = -voltLim; hi = voltLim; break;
+    case 10: value = m_telemetry.ud;  lo = -voltLim; hi = voltLim; break;
     default: return;
     }
 

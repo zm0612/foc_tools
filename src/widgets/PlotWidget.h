@@ -66,7 +66,8 @@ private slots:
 private:
     struct Series {
         QLineSeries *line = nullptr;
-        QVector<QPointF> buffer;   // 待刷入的点
+        QVector<QPointF> buffer;   // 待刷入 QLineSeries 的点
+        QVector<QPointF> data;     // 自有点存储 (与 line 同步, 供扫描/导出, 免去每帧拷贝 points())
         QCheckBox *toggle = nullptr;
         QString label;
         bool visible = true;
