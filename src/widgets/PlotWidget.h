@@ -1,4 +1,4 @@
-// PlotWidget.h -- QtCharts 实时多曲线: 缓冲刷新、时间窗滚动、暂停、CSV 导出、鼠标缩放/拖动
+// PlotWidget.h -- QtCharts 实时多曲线: 缓冲刷新、时间窗滚动(数据只保留窗口内)、暂停、CSV 导出、鼠标缩放/拖动
 #pragma once
 
 #include <QWidget>
@@ -83,8 +83,8 @@ private:
     QHBoxLayout *m_legendRow = nullptr;
 
     QElapsedTimer m_clock;
-    double m_window = 10.0;        // 显示时间窗(秒)
-    double m_history = 300.0;      // 保留的历史时长(秒) — 手动模式下可回看
+    double m_window = 10.0;        // 显示时间窗(秒); 数据只保留窗口内的部分, 随窗口选择联动
+    int    m_trimBatch = 128;      // 裁剪批大小(点数): 过期点攒够一批才动一次 QLineSeries
     bool m_paused = false;
     bool m_manualView = false;     // 用户已缩放/平移, 暂停自动滚动与 Y 自适应
 };
